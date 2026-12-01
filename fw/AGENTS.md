@@ -8,15 +8,19 @@
 
 ## 项目概述
 
-ESProbe 是一个基于 ESP-IDF 的**无线 CMSIS-DAP 调试探针固件**，目标芯片为 **ESP32-C3**（模组 ESP32-C3-WROOM-02-N4，4 MB Flash）。它将 ESP32-C3 转变为一个通过 WiFi 连接的 ARM SWD 调试适配器，主机端通过网络上的 **USBIP 协议**（TCP 3240 端口）访问该调试器。此外，固件还提供 **UART1 ↔ TCP 桥接**（TCP 1234 端口），用于与目标设备的串口通信。
+ESProbe 是一个基于 ESP-IDF 的**无线 CMSIS-DAP 调试探针固件**，目标芯片为 **ESP32-C3**（模组 ESP32-C3-WROOM-02-N4，4 MB Flash）。它将 ESP32-C3 转变为一个通过 WiFi 连接的 ARM SWD 调试适配器。
+
+默认固件提供三条主传输路径：**CMSIS-DAP over TCP（4441）**、**pyOCD remote probe JSON（5555）** 和 **elaphureLink（3240，Keil）**；**USBIP（3240）默认关闭**，需要时在 menuconfig 中开启。Web 门户（80）提供 WiFi 配网、状态、OTA、串口终端、Web DAP 自检和可选 PIN 访问控制。UART1 通过 TCP 1234 或 WebSocket 桥接。
 
 核心能力：
-- 无线 CMSIS-DAP v2.1.0，通过 USBIP over WiFi 工作
+- 无线 CMSIS-DAP v2.1.0，多传输共享同一个 DAP
 - SWD 调试，支持 SPI 硬件加速（时钟 ≥ 10 MHz 时自动切换）
 - WinUSB bulk 模式（512 字节包），可编译时回退到 HID 模式
-- mDNS 服务发现（`dap.local`）
-- 多 AP WiFi 轮询，断连后自动切换
-- 可选静态 IP
+- mDNS 服务发现（`dap.local`，带固件/协议/端口 TXT）
+- 多 AP WiFi 轮询 + AP 回退（热点配网）
+- NVS WiFi 凭证 + Web 门户 + 可选静态 IP
+- OTA 双槽 + 启动确认/回滚
+- 可选 PIN 门控（TCP/WS 调试端口 + Web 写操作）
 
 ---
 
@@ -29,7 +33,7 @@ ESProbe 是一个基于 ESP-IDF 的**无线 CMSIS-DAP 调试探针固件**，目
 | 模组 | ESP32-C3-WROOM-02-N4 |
 | RTOS | FreeRTOS（ESP-IDF 内置） |
 | CMSIS-DAP 核心 | v2.1.0（ARM 参考实现，已适配） |
-| 网络协议 | USBIP（虚拟 USB 设备 over TCP）、lwIP、mDNS |
+| 网络协议 | CMSIS-DAP over TCP、pyOCD remote JSON、elaphureLink、USBIP（可选）、lwIP、mDNS |
 | 语言 | C |
 | 构建系统 | CMake + Ninja（ESP-IDF `project.cmake`） |
 | 托管组件 | `espressif/mdns` v1.11.0 |
@@ -64,9 +68,9 @@ idf.py -p COMxx flash monitor
 - App：`0x10000`
 
 **调试串口：**
-ESP32-C3 的 UART0（内置 USB-Serial-JTAG）用于日志输出，波特率 **115200**。
+ESP32-C3 的日志同时输出到 UART0（TXD0/RXD0，测试点 TP3/TP4，115200）和 USB-C 的原生 USB-Serial/JTAG（CDC）。`idf.py monitor` 会按所选串口使用对应通道；USB CDC 不需要设置波特率。
 
-**注意：** 项目中没有单元测试、CI/CD 流水线或 Docker 配置。自动化验证仅限 `scripts/verify_build.ps1` 的编译级冒烟；行为验证依赖实际硬件。
+**注意：** 自动化验证包括 `scripts/verify_build.ps1`（编译级）、`test_host/test_protocol.c`（主机端协议单测）和 GitHub Actions CI（`.github/workflows/build.yml`）。行为验证仍依赖实际硬件。
 
 ---
 
@@ -77,21 +81,27 @@ fw/
 ├── CMakeLists.txt              # 根 CMake：设置 IDF_TARGET=esp32c3
 ├── sdkconfig.defaults          # 默认 Kconfig（编译优化、WiFi/LWIP 参数等）
 ├── main/                       # 主应用组件
-│   ├── main.c                  # app_main：初始化 NVS、WiFi、DAP、Timer、mDNS、Web 服务器、创建任务
+│   ├── main.c                  # app_main：初始化 NVS、PIN、OTA 确认、DAP、WiFi、mDNS、Web、创建任务
 │   ├── wifi_handle.c/h         # WiFi STA 模式、多 AP 轮询、AP 回退、静态 IP
 │   ├── wifi_config_store.c/h   # WiFi 凭证的 NVS 持久化
 │   ├── web_server.c/h          # HTTP 配置门户 + 状态 + OTA + Web 串口终端（端口 80）
 │   ├── access_control.c/h      # 可选 PIN 门控（NVS 存储 + IP 会话白名单）
 │   ├── led_status.c/h          # 状态 LED 模式
 │   ├── button_handle.c/h       # Boot 按键处理
-│   ├── tcp_server.c/h          # BSD socket TCP 监听器（端口 3240）
+│   ├── tcp_server.c/h          # TCP 3240 监听器：USBIP + elaphureLink 协议分发
 │   ├── usbip_server.c/h        # USBIP Stage1/Stage2 协议状态机
-│   ├── DAP_handle.c/h          # Ringbuffer 解耦层：USBIP 网络线程与 DAP 执行线程
-│   ├── uart_bridge.c/h         # UART1 <-> TCP netconn 桥接（端口 1234）
+│   ├── tcp_dap_server.c/h      # CMSIS-DAP over TCP（默认 4441）
+│   ├── pyocd_server.c/h        # pyOCD remote probe JSON（默认 5555）
+│   ├── DAP_handle.c/h          # Ringbuffer + 执行锁 + DAP 工作线程
+│   ├── dap_session.c/h         # USBIP/elaphureLink/Web/TCP/pyOCD 单会话仲裁
+│   ├── dap_frame_guard.c/h     # DAP 请求越界检查
+│   ├── dapjs_bundle.c/h        # /dap.js 的 gzip dapjs bundle
+│   ├── uart_bridge.c/h         # UART1 <-> TCP 1234 / WebSocket 桥接
 │   ├── timer.c/h               # DAP 时间戳：esp_timer 微秒计数（TIMESTAMP_CLOCK 1MHz）
-│   ├── dap_configuration.h     # WinUSB、包大小、SPI SIO、强制复位开关
-│   ├── wifi_configuration.h    # WiFi 凭证、静态 IP、mDNS、UART 桥接开关
-│   └── Kconfig.projbuild       # 仅添加 USE_WEBSOCKET_DAP（当前未使用）
+│   ├── ota_rollback.c/h        # OTA 镜像 10 秒启动确认/回滚
+│   ├── dap_configuration.h     # 固件版本、WinUSB、包大小、SPI SIO、强制复位开关
+│   ├── wifi_configuration.h    # WiFi 列表、静态 IP、mDNS、UART/Web 开关
+│   └── Kconfig.projbuild       # 传输开关、WiFi 凭证、AP 回退
 ├── components/
 │   ├── DAP/                    # CMSIS-DAP v2.1.0 核心 + ESP32 GPIO/SPI 适配
 │   │   ├── config/DAP_config.h # 引脚映射、能力位、CPU 时钟、内联 GPIO 操作
@@ -123,14 +133,17 @@ fw/
 - 蓝牙：**禁用**（节省内存）
 - CPU 频率：160 MHz
 - Flash 模式：DIO，80 MHz，4 MB
-- WiFi：AMPDU TX/RX 开启，32 BA 窗口，64 动态 TX/RX 缓冲
+- WiFi：AMPDU TX/RX 开启，32 BA 窗口，25 静态 RX，64 动态 TX/RX 缓冲
 - LWIP：主机名 `esprobe`，TCP MSS=1440，SND/WND buf=5744
 - UART ISR 放在 IRAM 中（低延迟）
 - Main task 栈大小：3584 字节
 - 分区表：`CONFIG_PARTITION_TABLE_TWO_OTA=y`（otadata + factory + ota_0 + ota_1，支撑 Web OTA）
 
 ### 2. 项目 Kconfig（main/Kconfig.projbuild）
-仅添加一个布尔选项 `USE_WEBSOCKET_DAP`，当前代码中未引用。
+- 传输：`USE_TCP_DAP_SERVER`（默认 y，4441）、`USE_PYOCD_SERVER`（默认 y，5555）、`USE_ELAPHURELINK`（默认 y，3240）、`USE_USBIP_SERVER`（默认 n，3240）
+- WiFi：`WIFI_SSID_1/2`、`WIFI_PASS_1/2`（默认占位网络）
+- AP 回退：`USE_AP_FALLBACK`、`AP_FALLBACK_MAX_RETRIES`、`AP_SSID_PREFIX`、`AP_PASSWORD`
+- `USE_WEBSOCKET_DAP` 是历史遗留项，当前代码未引用
 
 ### 3. 头文件编译时配置（开发者直接编辑）
 
@@ -141,18 +154,20 @@ fw/
 | | `USE_USB_3_0` | 0 | 0=USB 2.0（端点大小 512），1=USB 3.0（1024） |
 | | `DAP_PACKET_SIZE` | 512 | WinUSB 下 512，HID 下 255 |
 | | `USE_FORCE_SYSRESETREQ_AFTER_FLASH` | 0 | 是否在 DAP_ResetTarget 时强制写 SYSRESETREQ |
-| `main/wifi_configuration.h` | `wifi_list[]` | — | 多组 WiFi SSID/密码，断连后自动轮询 |
-| | `USE_STATIC_IP` | 注释掉 | 是否启用静态 IP |
+| `main/wifi_configuration.h` | `wifi_list[]` | Kconfig | 多组 WiFi SSID/密码，断连后自动轮询 |
+| | `USE_STATIC_IP` | 注释掉 | 启用后使用 `wifi_handle.c` 中的硬编码地址 |
 | | `USE_MDNS` | 1 | 启用 mDNS 服务发现 |
 | | `USE_UART_BRIDGE` | 1 | 启用 UART1 TCP 桥接 |
 | | `UART_BRIDGE_PORT` | 1234 | 串口桥接端口 |
+| | `UART_BRIDGE_BAUDRATE` | 115200 | 默认波特率 |
+| | `USE_WEB_SERVER` | 1 | HTTP 门户（端口 80） |
 | `components/DAP/config/DAP_config.h` | `PIN_SWCLK` | IO6 | SWCLK 引脚（FSPICLK，支持 IOMUX） |
 | | `PIN_SWDIO` | IO7 | SWDIO 引脚（FSPID） |
 | | `PIN_nRESET` | IO2 | 目标复位，开漏输出 |
 | | `DAP_JTAG` | 0 | JTAG 已禁用，仅 SWD |
 | | `CPU_CLOCK` | 160 MHz | 用于 SWJ 时钟计算 |
 
-**重要：** `wifi_configuration.h` 通常包含用户私有 WiFi 凭证，注意避免将其意外提交到版本控制。
+**重要：** WiFi 凭证优先从 NVS 读取（Web 门户 `POST /save` 写入），未配置时回退到 Kconfig。不要把真实凭证写进 Kconfig 默认值或提交到公共仓库。静态 IP 地址目前硬编码在 `wifi_handle.c`，`DAP_IP_*` 宏未接入。
 
 ---
 
@@ -194,9 +209,14 @@ fw/
 
 | 任务名 | 优先级 | 亲和核心 | 职责 |
 |--------|--------|----------|------|
-| `tcp_server` | 14 | 0 | 监听 TCP 3240，运行 USBIP Stage1/Stage2 协议解析 |
+| `tcp_server` | 14 | 0 | 监听 TCP 3240，分发 USBIP/elaphureLink |
 | `DAP_Task` | 10 | 0 | 从 Ringbuffer 取出 DAP 命令，执行 `DAP_ProcessCommand()` |
-| `uart_server` | 2 | 无指定 | lwIP netconn 事件循环，处理 UART1 TCP 桥接 |
+| `tcp_dap` | 10 | 0 | TCP 4441，CMSIS-DAP over TCP |
+| `pyocd` | 10 | 0 | TCP 5555，pyOCD remote probe JSON |
+| `uart_server` | 2 | 未指定 | lwIP netconn 事件循环，处理 UART1 TCP 桥接 |
+| `httpd` | IDF 默认 | 未指定 | HTTP/WebSocket 服务（栈 12288） |
+| `ws_uart` | 3 | 未指定 | 每个 Web 终端客户端的 UART 推送 |
+| `ota_confirm` | 5 | 未指定 | OTA 镜像 10 秒启动确认 |
 
 ### 核心数据流（USBIP）
 
@@ -209,11 +229,21 @@ fw/
    - **EP0**：USB 控制请求（枚举、WinUSB 描述符获取等）由 `handleUSBControlRequest()` 同步处理。
 
 ### 同步机制
-- **Ring Buffers**（`xRingbufferCreate`）：用于 DAP 命令/响应的生产者-消费者解耦。
-- **Mutex**（`xSemaphoreCreateMutex`）：保护共享计数器 `dap_respond`。
-- **Task Notifications**（`xTaskNotifyGive` / `ulTaskNotifyTake`）：轻量级信号通知 DAP 任务有新命令。
-- **Event Groups**（`xEventGroupCreate`）：WiFi 获取 IP 的事件等待。
-- **Queues**（`xQueueCreate`）：UART bridge 的 netconn 事件分发。
+- **DAP 单会话仲裁**（`dap_session.c`）：USBIP/elaphureLink/WebSocket/TCP/pyOCD 只能有一个 owner
+- **执行锁**（`DAP_handle.c`）：TCP/WS/pyOCD 通过 `dap_execute_locked()` 串行执行
+- **Ring Buffers**（`xRingbufferCreate`）：用于 USBIP DAP 命令/响应的生产者-消费者解耦
+- **Mutex**（`xSemaphoreCreateMutex`）：保护共享计数器 `dap_respond` 和 DAP 执行
+- **Task Notifications**（`xTaskNotifyGive` / `ulTaskNotifyTake`）：轻量级信号通知 DAP 任务有新命令
+- **Event Groups**（`xEventGroupCreate`）：WiFi 获取 IP / AP ready 的事件等待
+- **Queues**（`xQueueCreate`）：UART bridge 的 netconn 事件分发
+- **帧边界检查**（`dap_frame_guard.c`）：在调用 DAP 核心前限制 block 数量和读取长度
+
+### 其他传输
+
+- **TCP DAP（4441）**：`DAP\0` + u16le 长度 + 类型 + 原始 CMSIS-DAP 包
+- **pyOCD JSON（5555）**：一行一个 JSON，实现 connect/transfer/reset/SWJ
+- **WebSocket DAP**：`/ws/dap`，二进制帧，Origin + PIN 检查
+- **UART**：TCP 1234 / `/ws/uart`，首个数字包设置波特率，Web 终端占用时暂停 TCP RX 转发
 
 ### SPI 加速
 当调试器请求 SWD 时钟 ≥ 10 MHz 时，`DAP_SWJ_Clock()` 调用 `DAP_SPI_Init()`，将 GPIO6/7 切换到 SPI2（GPSPI2）IOMUX 功能，以 40 MHz APB 时钟硬件驱动 SWD。低速或协议切换时自动回退到 GPIO bit-bang。
@@ -251,12 +281,13 @@ set(IDF_TARGET "esp32c3")
 
 ## 安全与部署注意事项
 
-1. **WiFi 凭证硬编码**：`main/wifi_configuration.h` 中的 `wifi_list[]` 包含明文 SSID/密码。请勿将包含真实凭证的文件提交到公共仓库。
-2. **无加密传输**：USBIP 和 UART 桥接数据通过明文 TCP 传输，未使用 TLS。仅在受信任的本地网络环境中使用。
-3. **访问控制**：默认无鉴权；可在 Web 门户设置 PIN（`POST /pin`），设置后 TCP 3240/1234 仅接受通过 `POST /unlock` 解锁的客户端 IP（重启后失效）。PIN 以明文 HTTP 传输，仅作为受信局域网的防误触措施，非加密安全。
-4. **Watchdog**：Task WDT 已启用（9000 ms），但 Interrupt WDT 已禁用。高优先级任务（`tcp_server` prio 14）必须避免长时间阻塞，否则可能触发 Task WDT。
-5. **SPI 加速未经验证**：`spi_op.c` 在 ESP32-C3 上的时序尚未用逻辑分析仪验证。如调试不稳定，可在 `dap_configuration.h` 中禁用 `USE_SPI_SIO` 或让调试器请求 < 10 MHz 时钟以强制使用 GPIO 模式。
-6. **固件升级**：`web_server.c` 提供 Web 配置门户与 `POST /ota` 端点，`sdkconfig.defaults` 已配置 `CONFIG_PARTITION_TABLE_TWO_OTA=y`（otadata + factory + ota_0 + ota_1），OTA 功能完整可用。若运行时报“No OTA partition”，说明本地 `sdkconfig` 是在该默认值加入前生成的陈旧文件——删掉 `fw/sdkconfig` 重新构建即可。
+1. **WiFi 凭证**：优先保存在 NVS（Web 门户 `POST /save`），未配置时使用 `main/Kconfig.projbuild` 中的默认值。不要把真实凭证写进仓库。
+2. **无加密传输**：USBIP、elaphureLink、CMSIS-DAP over TCP、pyOCD JSON、UART 和 Web 都通过明文 HTTP/TCP 传输，未使用 TLS。仅在受信任的本地网络环境中使用。
+3. **访问控制**：默认无鉴权；可在 Web 门户设置 PIN（`POST /pin`），设置后 TCP 3240/1234/4441/5555 和 WebSocket 仅接受通过 `POST /unlock` 解锁的客户端 IP（最多 4 个，重启后失效），Web 写端点要求 `X-ESProbe-PIN` 头。PIN 以明文 HTTP 传输，仅作为受信局域网的防误触措施，非加密安全。
+4. **Watchdog**：Task WDT 已启用但未初始化（`CONFIG_ESP_TASK_WDT_INIT` 未设置），Interrupt WDT 关闭；卡死任务不会自动复位。
+5. **SPI 加速未经验证**：`spi_op.c` 在 ESP32-C3 上的时序尚未用逻辑分析仪验证。如调试不稳定，让调试器请求 < 10 MHz 时钟以强制使用 GPIO 模式。
+6. **固件升级**：`web_server.c` 提供 Web 配置门户与 `POST /ota` 端点，`sdkconfig.defaults` 已配置 `CONFIG_PARTITION_TABLE_TWO_OTA=y` 和 `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`。OTA 后 10 秒内确认镜像，否则 bootloader 回滚。若运行时报 “No OTA partition”，说明本地 `sdkconfig` 是在该默认值加入前生成的陈旧文件——删掉 `fw/sdkconfig` 重新构建即可。
+7. **单 DAP 会话**：所有传输共用同一个 DAP；第二个客户端会被 busy 拒绝。
 
 ---
 
@@ -264,5 +295,11 @@ set(IDF_TARGET "esp32c3")
 
 - `get_timer_count()` 在 ESP32-C3 上已用 `esp_timer_get_time()` 实现（微秒级，约 71 分钟回绕），DAP 时间戳可用。
 - SPI 加速时序在 ESP32-C3 上未经验证。
-- Web OTA 已可用（two_ota 分区表）；Web 串口终端需 `CONFIG_HTTPD_WS_SUPPORT=y`（已入 defaults）；WebSocket DAP、KCP 仍未移植。
+- USBIP 默认关闭，部分 Windows 主机上不稳定；OpenOCD/IAR 需要时再编译开启。
+- 同一时间只允许一个 DAP 会话（USBIP/elaphureLink/Web/TCP/pyOCD）。
+- Web DAP 控制台固定 1 MHz GPIO 模式，仅用于自检。
+- pyOCD 服务器是子集：connect/transfer/reset/SWJ，不支持 SWO/跟踪；远程客户端必须指定 `--target`。
+- PIN 不会被长按 BOOT 清除；忘记 PIN 需要擦除 NVS 或整片 Flash。
+- 静态 IP 地址硬编码在 `wifi_handle.c`，`wifi_configuration.h` 的宏未接入。
+- 从单 App 分区表迁移到 `two_ota` 需要 USB 全量烧录；NVS 偏移变化可能导致旧 WiFi 凭证失效。
 - 自动化验证：`scripts/verify_build.ps1`（编译级）+ `test_host/test_protocol.c`（主机端协议单测）+ GitHub Actions CI；行为验证仍依赖实际硬件。

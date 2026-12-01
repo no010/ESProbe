@@ -2,6 +2,47 @@ menu "wireless dap config"
     config USE_WEBSOCKET_DAP
         bool "Enable the websocket dap feature"
 
+    config USE_USBIP_SERVER
+        bool "Enable USBIP server on TCP 3240"
+        default n
+        help
+            The legacy USBIP path. It requires a USBIP host driver and has
+            proven unstable on some hosts; keep it disabled for native TCP.
+            elaphureLink has its own switch and does not require this.
+
+    config USE_TCP_DAP_SERVER
+        bool "Enable CMSIS-DAP over TCP (probe-rs/OpenOCD)"
+        default y
+        help
+            Listen on TCP 4441 using the OpenOCD cmsis-dap backend framing.
+            Select it from probe-rs with --probe 0000:0001:<host>:<port>.
+
+    config TCP_DAP_PORT
+        int "CMSIS-DAP over TCP port"
+        default 4441
+        depends on USE_TCP_DAP_SERVER
+        range 1 65535
+
+    config USE_ELAPHURELINK
+        bool "Enable elaphureLink server on TCP 3240"
+        default y
+        help
+            Keep Keil/elaphureLink working even when the USBIP protocol is
+            disabled. The same listener rejects USBIP requests in that case.
+
+    config USE_PYOCD_SERVER
+        bool "Enable pyOCD remote probe JSON server"
+        default y
+        help
+            Listen on TCP 5555 and speak the pyOCD remote probe protocol, so
+            pyocd can use --uid=remote:<ip>:5555 without a host adapter.
+
+    config PYOCD_JSON_PORT
+        int "pyOCD remote probe JSON port"
+        default 5555
+        depends on USE_PYOCD_SERVER
+        range 1 65535
+
     menu "WiFi Configuration"
         config WIFI_SSID_1
             string "WiFi SSID 1"

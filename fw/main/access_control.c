@@ -47,10 +47,44 @@ bool access_control_has_pin(void)
     return atomic_load(&s_pin_set);
 }
 
+static size_t bounded_strlen(const char *s, size_t max)
+{
+    size_t n = 0;
+    while (n < max && s[n] != '\0')
+        n++;
+    return n;
+}
+
+// Compares without an early exit so response timing does not reveal the
+// matching prefix length.
+static bool pin_matches_locked(const char *candidate)
+{
+    size_t stored_len = bounded_strlen(s_pin, sizeof(s_pin));
+    size_t candidate_len = bounded_strlen(candidate, sizeof(s_pin));
+    uint8_t diff = (uint8_t)(stored_len ^ candidate_len);
+
+    for (size_t i = 0; i < sizeof(s_pin); i++) {
+        char a = (i < stored_len) ? s_pin[i] : 0;
+        char b = (i < candidate_len) ? candidate[i] : 0;
+        diff |= (uint8_t)(a ^ b);
+    }
+    return diff == 0;
+}
+
+bool access_control_verify_pin(const char *pin)
+{
+    if (!atomic_load(&s_pin_set) || pin == NULL)
+        return false;
+    return pin_matches_locked(pin);
+}
+
 bool access_control_is_allowed(uint32_t ip)
 {
     if (!atomic_load(&s_pin_set))
         return true;
+    // 0 is both the free-slot sentinel and an unresolved peer address.
+    if (ip == 0)
+        return false;
 
     for (int i = 0; i < ACCESS_MAX_SESSIONS; i++) {
         if (atomic_load(&s_sessions[i]) == ip)
@@ -63,8 +97,10 @@ int access_control_unlock(uint32_t ip, const char *pin)
 {
     if (!atomic_load(&s_pin_set))
         return 0; // nothing to unlock
+    if (ip == 0)
+        return -1; // cannot identify the client; never store the free-slot sentinel
 
-    if (pin == NULL || strncmp(pin, s_pin, sizeof(s_pin)) != 0) {
+    if (!access_control_verify_pin(pin)) {
         ESP_LOGW(TAG, "Unlock rejected: wrong PIN");
         return -1;
     }
@@ -89,13 +125,18 @@ int access_control_unlock(uint32_t ip, const char *pin)
 int access_control_set_pin(const char *new_pin, const char *old_pin)
 {
     if (atomic_load(&s_pin_set)) {
-        if (old_pin == NULL || strncmp(old_pin, s_pin, sizeof(s_pin)) != 0)
+        if (old_pin == NULL || !pin_matches_locked(old_pin))
             return -1;
     }
     if (new_pin == NULL)
         new_pin = "";
     if (strlen(new_pin) >= ACCESS_PIN_MAX_LEN)
         return -2;
+    // Header-carried PINs must stay printable; also blocks CR/LF injection.
+    for (const unsigned char *p = (const unsigned char *)new_pin; *p; p++) {
+        if (*p < 0x20 || *p > 0x7E)
+            return -2;
+    }
 
     nvs_handle_t nvs;
     if (nvs_open(AUTH_NVS_NAMESPACE, NVS_READWRITE, &nvs) != ESP_OK)

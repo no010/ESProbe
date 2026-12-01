@@ -10,6 +10,19 @@ enum reset_handle_t
     DELETE_HANDLE = 2,
 };
 
+/** Create the shared DAP command mutex before any alternative transport runs. */
+void dap_handle_init(void);
+
+/**
+ * @brief Execute a CMSIS-DAP packet under the shared DAP command mutex.
+ *
+ * The caller must provide a response buffer large enough for the full reply.
+ * Used by the WebSocket transport; USBIP keeps its existing ring-buffer path.
+ *
+ * @return Response length, or -1 when the DAP path is not ready or busy.
+ */
+int dap_execute_locked(const uint8_t *request, uint8_t *response, uint32_t timeout_ms);
+
 void handle_dap_data_request(usbip_stage2_header *header, uint32_t length);
 void handle_swo_trace_response(usbip_stage2_header *header);
 void handle_dap_unlink(uint32_t seqnum);

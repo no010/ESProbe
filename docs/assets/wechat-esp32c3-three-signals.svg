@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1460" viewBox="0 0 900 1460">
+  <rect width="900" height="1460" rx="30" fill="#101d32"/>
+  <g font-family="Microsoft YaHei, sans-serif">
+    <text x="62" y="86" fill="#a4bdd9" font-size="38">ESP32-C3 · 排查示意</text>
+    <text x="62" y="169" fill="#ffffff" font-size="62" font-weight="bold">三个信号，三个问题</text>
+    <rect x="56" y="230" width="788" height="300" rx="24" fill="#1e3552"/>
+    <text x="96" y="300" fill="#8ec9f7" font-size="44" font-weight="bold">01   烧录校验</text>
+    <text x="96" y="384" fill="#ffffff" font-size="56" font-weight="bold">写对了吗？</text>
+    <text x="96" y="448" fill="#d5e3ef" font-size="42">工具报告校验通过，才能说明</text>
+    <text x="96" y="500" fill="#d5e3ef" font-size="42">检查范围内的数据一致</text>
+    <rect x="56" y="570" width="788" height="300" rx="24" fill="#1e3552"/>
+    <text x="96" y="640" fill="#9fe1c0" font-size="44" font-weight="bold">02   热点出现</text>
+    <text x="96" y="724" fill="#ffffff" font-size="56" font-weight="bold">运行到哪一步？</text>
+    <text x="96" y="788" fill="#d5e3ef" font-size="42">先确认热点来自目标板</text>
+    <text x="96" y="840" fill="#d5e3ef" font-size="42">再判断经历过的程序阶段</text>
+    <rect x="56" y="910" width="788" height="300" rx="24" fill="#1e3552"/>
+    <text x="96" y="980" fill="#ffd38c" font-size="44" font-weight="bold">03   串口日志</text>
+    <text x="96" y="1064" fill="#ffffff" font-size="56" font-weight="bold">输出被看到了吗？</text>
+    <text x="96" y="1128" fill="#d5e3ef" font-size="42">还需检查接口、端口</text>
+    <text x="96" y="1180" fill="#d5e3ef" font-size="42">以及启动和采集时机</text>
+    <path d="M62 1280h776" stroke="#516983" stroke-width="2"/>
+    <text x="62" y="1348" fill="#ffffff" font-size="43" font-weight="bold">串口空白</text>
+    <text x="62" y="1404" fill="#d5e3ef" font-size="42">不等于已证明程序没有运行</text>
+  </g>
+</svg>

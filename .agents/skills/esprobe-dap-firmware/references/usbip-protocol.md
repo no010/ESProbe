@@ -2,7 +2,9 @@
 
 ## Overview
 
-The firmware emulates a USB device over TCP using the Linux USB/IP protocol. The host runs a USBIP client (e.g., `usbip` on Linux, or usbip-win on Windows) that attaches to `esprobe_ip:3240`.
+The firmware can emulate a USB device over TCP using the Linux USB/IP protocol. The host runs a USBIP client (e.g., `usbip` on Linux, or usbip-win on Windows) that attaches to `esprobe_ip:3240`.
+
+> USBIP is **disabled by default** (`CONFIG_USE_USBIP_SERVER=n`) because it is unstable on some Windows hosts. Enable it in menuconfig when a tool only speaks USB. The same TCP 3240 listener also serves elaphureLink and must stay enabled for Keil.
 
 ## Connection Lifecycle
 

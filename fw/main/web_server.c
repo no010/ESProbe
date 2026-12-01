@@ -13,7 +13,11 @@
 #include "main/wifi_handle.h"
 #include "main/dap_configuration.h"
 #include "main/access_control.h"
+#include "main/dap_session.h"
 #include "main/uart_bridge.h"
+#include "main/web_dap.h"
+#include "main/tcp_dap_server.h"
+#include "main/pyocd_server.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -33,6 +37,30 @@ static const char *TAG = "WEB";
 
 #define OTA_RECV_BUF_SIZE 1024
 
+#if CONFIG_USE_USBIP_SERVER
+#define USBIP_STATUS_PORT 3240
+#else
+#define USBIP_STATUS_PORT 0
+#endif
+
+#if CONFIG_USE_ELAPHURELINK
+#define ELAPHURELINK_STATUS_PORT 3240
+#else
+#define ELAPHURELINK_STATUS_PORT 0
+#endif
+
+#if CONFIG_USE_TCP_DAP_SERVER
+#define TCP_DAP_STATUS_PORT CONFIG_TCP_DAP_PORT
+#else
+#define TCP_DAP_STATUS_PORT 0
+#endif
+
+#if CONFIG_USE_PYOCD_SERVER
+#define PYOCD_STATUS_PORT CONFIG_PYOCD_JSON_PORT
+#else
+#define PYOCD_STATUS_PORT 0
+#endif
+
 // ---------------------------------------------------------------------------
 // Config portal HTML (served at GET /). Kept compact and dependency-free.
 // ---------------------------------------------------------------------------
@@ -50,42 +78,57 @@ static const char kIndexHtml[] =
 "</style></head><body>"
 "<h1>ESProbe Config</h1>"
 "<div class=\"card\"><h2>WiFi</h2>"
-"<form method=\"POST\" action=\"/save\">"
-"<input name=\"ssid\" placeholder=\"SSID\" required maxlength=\"31\">"
-"<input name=\"pass\" type=\"password\" placeholder=\"Password\" maxlength=\"63\">"
-"<button type=\"submit\">Save &amp; Reboot</button></form></div>"
+"<input id=\"ssid\" placeholder=\"SSID\" maxlength=\"31\">"
+"<input id=\"pass\" type=\"password\" placeholder=\"Password\" maxlength=\"63\">"
+"<button id=\"save\">Save &amp; Reboot</button></div>"
 "<div class=\"card\"><h2>Status</h2><pre id=\"st\">loading...</pre></div>"
 "<div class=\"card\"><h2>Security</h2>"
 "<p id=\"lockst\" style=\"font-size:13px\"></p>"
-"<input id=\"pin\" type=\"password\" placeholder=\"PIN\" maxlength=\"15\">"
+"<p style=\"font-size:13px\">When a PIN is set, saving WiFi, OTA and changing the PIN require it.</p>"
+"<input id=\"pin\" type=\"password\" placeholder=\"Current PIN\" maxlength=\"15\">"
 "<button id=\"unlock\" type=\"button\">Unlock debug ports</button>"
 "<details style=\"margin-top:8px\"><summary style=\"font-size:13px;cursor:pointer\">Change / set PIN</summary>"
-"<input id=\"oldpin\" type=\"password\" placeholder=\"Current PIN (if set)\" maxlength=\"15\">"
 "<input id=\"newpin\" type=\"password\" placeholder=\"New PIN (empty = disable)\" maxlength=\"15\">"
 "<button id=\"setpin\" type=\"button\">Save PIN</button></details>"
+"<button id=\"release\" type=\"button\">Release web DAP</button>"
 "<pre id=\"authlog\" style=\"display:none\"></pre></div>"
 "<div class=\"card\"><h2>Serial Terminal</h2>"
 "<p style=\"font-size:13px\"><a href=\"/terminal\">Open web serial terminal</a> (UART1 bridge)</p></div>"
+"<div class=\"card\"><h2>Debug</h2>"
+"<p style=\"font-size:13px\">Web DAP: <a href=\"/dap\">open console</a></p>"
+"<p style=\"font-size:13px\">probe-rs 0.32+: <code>--probe 0000:0001:&lt;ip&gt;:4441</code></p>"
+"<p style=\"font-size:13px\">pyOCD: <code>--uid=remote:&lt;ip&gt;:5555</code></p>"
+"<p style=\"font-size:13px\">Keil/elaphureLink: TCP 3240</p></div>"
 "<div class=\"card\"><h2>Firmware Update (OTA)</h2>"
 "<input type=\"file\" id=\"fw\" accept=\".bin\">"
 "<button id=\"up\">Upload &amp; Flash</button>"
 "<pre id=\"otalog\"></pre></div>"
 "<script>"
-"function J(u,b){return fetch(u,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:b}).then(r=>r.text());}"
+"function savePin(v){try{if(v)sessionStorage.setItem('esprobe_pin',v);else sessionStorage.removeItem('esprobe_pin');}catch(e){}}"
+"function loadPin(){try{var v=sessionStorage.getItem('esprobe_pin');if(v)document.getElementById('pin').value=v;}catch(e){}}"
+"function authHeaders(extra){var h=extra||{};var p=document.getElementById('pin').value;if(p)h['X-ESProbe-PIN']=p;return h;}"
+"function J(u,b){return fetch(u,{method:'POST',headers:authHeaders({'Content-Type':'application/x-www-form-urlencoded'}),body:b}).then(function(r){return r.text().then(function(t){if(!r.ok)throw new Error(t);return t;});});}"
 "function alog(t){var l=document.getElementById('authlog');l.style.display='block';l.textContent=t;}"
+"loadPin();"
 "fetch('/status').then(r=>r.json()).then(j=>{document.getElementById('st').textContent=JSON.stringify(j,null,2);"
-"document.getElementById('lockst').textContent=j.auth?'PIN protection: ON':'PIN protection: OFF (anyone on the network can debug)';"
+"document.getElementById('lockst').textContent=j.auth?'PIN protection: ON (debug ports + web writes)':'PIN protection: OFF (anyone on the network can debug or reflash)';"
 "}).catch(e=>{document.getElementById('st').textContent='error'});"
+"document.getElementById('save').onclick=function(){"
+"var s=document.getElementById('ssid').value;var p=document.getElementById('pass').value;"
+"if(!s){document.getElementById('st').textContent='SSID is required';return;}"
+"J('/save','ssid='+encodeURIComponent(s)+'&pass='+encodeURIComponent(p)).then(function(){document.getElementById('st').textContent='Saved; device is rebooting.';}).catch(function(e){document.getElementById('st').textContent='save failed: '+e.message;});};"
 "document.getElementById('unlock').onclick=function(){"
-"J('/unlock','pin='+encodeURIComponent(document.getElementById('pin').value)).then(alog).catch(e=>alog('error: '+e));};"
+"var p=document.getElementById('pin').value;"
+"J('/unlock','pin='+encodeURIComponent(p)).then(function(t){alog(t);if(p)savePin(p);}).catch(function(e){alog('error: '+e.message);});};"
 "document.getElementById('setpin').onclick=function(){"
-"J('/pin','old='+encodeURIComponent(document.getElementById('oldpin').value)+'&new='+encodeURIComponent(document.getElementById('newpin').value)).then(alog).catch(e=>alog('error: '+e));};"
+"var cur=document.getElementById('pin').value;var nw=document.getElementById('newpin').value;"
+"J('/pin','old='+encodeURIComponent(cur)+'&new='+encodeURIComponent(nw)).then(function(t){alog(t);savePin(nw);document.getElementById('pin').value=nw;}).catch(function(e){alog('error: '+e.message);});};"
+"document.getElementById('release').onclick=function(){J('/dap/release','').then(alog).catch(function(e){alog('error: '+e.message);});};"
 "document.getElementById('up').onclick=function(){"
 "var f=document.getElementById('fw').files[0];var l=document.getElementById('otalog');"
 "if(!f){l.textContent='select a .bin first';return;}"
 "l.textContent='uploading '+f.size+' bytes...';"
-"fetch('/ota',{method:'POST',body:f}).then(r=>r.text()).then(t=>{l.textContent=t;}).catch(e=>{l.textContent='OTA failed: '+e;});"
-"};"
+"fetch('/ota',{method:'POST',headers:authHeaders(),body:f}).then(function(r){return r.text().then(function(t){if(!r.ok)throw new Error(t);return t;});}).then(function(t){l.textContent=t;}).catch(function(e){l.textContent='OTA failed: '+e.message;});};"
 "</script></body></html>";
 
 // ---------------------------------------------------------------------------
@@ -161,7 +204,7 @@ static void url_decode(char *s)
 }
 
 // Client IPv4 (network byte order) of an httpd request; 0 when unresolvable.
-static uint32_t client_ip4_of_req(httpd_req_t *req)
+uint32_t web_client_ip4(httpd_req_t *req)
 {
     int fd = httpd_req_to_sockfd(req);
     struct sockaddr_storage peer;
@@ -197,6 +240,29 @@ static int read_form_body(httpd_req_t *req, char *buf, size_t buflen)
     return received;
 }
 
+#define WEB_PIN_HEADER "X-ESProbe-PIN"
+
+// Write endpoints are open when no PIN is configured (backward compatible);
+// once a PIN exists, the same PIN used for /unlock must be supplied in a
+// header. A custom header also blocks cross-origin form CSRF.
+static esp_err_t require_web_auth(httpd_req_t *req)
+{
+    if (!access_control_has_pin())
+        return ESP_OK;
+
+    char pin[ACCESS_PIN_MAX_LEN] = {0};
+    size_t len = httpd_req_get_hdr_value_len(req, WEB_PIN_HEADER);
+    if (len == 0 || len >= sizeof(pin) ||
+        httpd_req_get_hdr_value_str(req, WEB_PIN_HEADER, pin, sizeof(pin)) != ESP_OK ||
+        !access_control_verify_pin(pin)) {
+        httpd_resp_set_status(req, "401 Unauthorized");
+        httpd_resp_set_hdr(req, "X-ESProbe-Auth", "pin");
+        httpd_resp_sendstr(req, "PIN required or wrong.");
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
 // ---------------------------------------------------------------------------
 // GET /  — config portal
 // ---------------------------------------------------------------------------
@@ -211,6 +277,9 @@ static esp_err_t root_get_handler(httpd_req_t *req)
 // ---------------------------------------------------------------------------
 static esp_err_t save_post_handler(httpd_req_t *req)
 {
+    if (require_web_auth(req) != ESP_OK)
+        return ESP_FAIL;
+
     char buf[160];
     int total = req->content_len < (int)sizeof(buf) - 1 ? req->content_len : (int)sizeof(buf) - 1;
     int received = 0;
@@ -261,7 +330,7 @@ static esp_err_t save_post_handler(httpd_req_t *req)
 // ---------------------------------------------------------------------------
 static esp_err_t status_get_handler(httpd_req_t *req)
 {
-    char json[320];
+    char json[384];
 
     // IP address of the active interface.
     char ip_str[16] = "0.0.0.0";
@@ -291,12 +360,16 @@ static esp_err_t status_get_handler(httpd_req_t *req)
 
     snprintf(json, sizeof(json),
         "{\"fw_version\":\"%s\",\"mode\":\"%s\",\"ip\":\"%s\",\"rssi\":%d,"
-        "\"uptime_s\":%lu,\"partition\":\"%s\",\"usbip_port\":3240,\"uart_port\":1234,"
-        "\"auth\":%s}",
+        "\"uptime_s\":%lu,\"partition\":\"%s\",\"usbip_port\":%d,"
+        "\"elaphurelink_port\":%d,\"dap_tcp_port\":%d,\"pyocd_port\":%d,"
+        "\"uart_port\":1234,\"auth\":%s,\"dap_owner\":\"%s\"}",
         ESPROBE_FW_VERSION,
         wifi_is_ap_mode() ? "ap" : "sta",
         ip_str, rssi, (unsigned long)uptime, part,
-        access_control_has_pin() ? "true" : "false");
+        (int)USBIP_STATUS_PORT, (int)ELAPHURELINK_STATUS_PORT,
+        (int)TCP_DAP_STATUS_PORT, (int)PYOCD_STATUS_PORT,
+        access_control_has_pin() ? "true" : "false",
+        dap_session_owner_name());
 
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, json, HTTPD_RESP_USE_STRLEN);
@@ -307,6 +380,9 @@ static esp_err_t status_get_handler(httpd_req_t *req)
 // ---------------------------------------------------------------------------
 static esp_err_t ota_post_handler(httpd_req_t *req)
 {
+    if (require_web_auth(req) != ESP_OK)
+        return ESP_FAIL;
+
     const esp_partition_t *update = esp_ota_get_next_update_partition(NULL);
     if (update == NULL) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
@@ -403,7 +479,7 @@ static esp_err_t unlock_post_handler(httpd_req_t *req)
         return ESP_OK;
     }
 
-    uint32_t ip = client_ip4_of_req(req);
+    uint32_t ip = web_client_ip4(req);
     int ret = access_control_unlock(ip, pin);
     if (ret == 0) {
         httpd_resp_sendstr(req, "Unlocked. This device can now use the debug/UART ports.");
@@ -422,6 +498,9 @@ static esp_err_t unlock_post_handler(httpd_req_t *req)
 // ---------------------------------------------------------------------------
 static esp_err_t pin_post_handler(httpd_req_t *req)
 {
+    if (require_web_auth(req) != ESP_OK)
+        return ESP_FAIL;
+
     char buf[96];
     char oldpin[ACCESS_PIN_MAX_LEN] = {0};
     char newpin[ACCESS_PIN_MAX_LEN] = {0};
@@ -447,6 +526,21 @@ static esp_err_t pin_post_handler(httpd_req_t *req)
         httpd_resp_set_status(req, "500 Internal Server Error");
         httpd_resp_sendstr(req, "Failed to save PIN.");
     }
+    return ESP_OK;
+}
+
+// ---------------------------------------------------------------------------
+// POST /dap/release — force-release a stuck WebSocket DAP session
+// ---------------------------------------------------------------------------
+static esp_err_t dap_release_post_handler(httpd_req_t *req)
+{
+    if (require_web_auth(req) != ESP_OK)
+        return ESP_FAIL;
+
+    web_dap_force_release();
+    tcp_dap_force_release();
+    pyocd_force_release();
+    httpd_resp_sendstr(req, "DAP session released.");
     return ESP_OK;
 }
 
@@ -498,7 +592,7 @@ static esp_err_t ws_uart_handler(httpd_req_t *req)
 {
     if (req->method == HTTP_GET) { // handshake completed
         if (access_control_has_pin() &&
-            !access_control_is_allowed(client_ip4_of_req(req))) {
+            !access_control_is_allowed(web_client_ip4(req))) {
             ESP_LOGW(TAG, "WS terminal rejected by access control");
             return ESP_FAIL;
         }
@@ -553,6 +647,8 @@ static esp_err_t ws_uart_handler(httpd_req_t *req)
 // Global socket-close hook: tidy up when the terminal client disconnects.
 static void ws_close_fn(httpd_handle_t hd, int sockfd)
 {
+    web_dap_on_close(sockfd);
+
     int expected = sockfd;
     if (atomic_compare_exchange_strong(&s_ws_fd, &expected, -1)) {
         uart_bridge_ws_release();
@@ -569,9 +665,10 @@ static void ws_close_fn(httpd_handle_t hd, int sockfd)
 void web_server_start(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.stack_size = 8192;          // OTA path needs headroom
+    config.stack_size = 12288;         // OTA + WebSocket DAP need headroom
     config.lru_purge_enable = true;
-    config.max_uri_handlers = 12;
+    config.max_uri_handlers = 16;
+    config.max_open_sockets = 5;       // leave sockets for TCP DAP/UART/USBIP
 #ifdef CONFIG_HTTPD_WS_SUPPORT
     config.close_fn = ws_close_fn;
 #endif
@@ -597,6 +694,8 @@ void web_server_start(void)
         .uri = "/pin", .method = HTTP_POST, .handler = pin_post_handler };
     static const httpd_uri_t uri_terminal = {
         .uri = "/terminal", .method = HTTP_GET, .handler = terminal_get_handler };
+    static const httpd_uri_t uri_dap_release = {
+        .uri = "/dap/release", .method = HTTP_POST, .handler = dap_release_post_handler };
 #ifdef CONFIG_HTTPD_WS_SUPPORT
     static const httpd_uri_t uri_ws_uart = {
         .uri = "/ws/uart", .method = HTTP_GET, .handler = ws_uart_handler,
@@ -610,9 +709,13 @@ void web_server_start(void)
     httpd_register_uri_handler(server, &uri_unlock);
     httpd_register_uri_handler(server, &uri_pin);
     httpd_register_uri_handler(server, &uri_terminal);
+    httpd_register_uri_handler(server, &uri_dap_release);
 #ifdef CONFIG_HTTPD_WS_SUPPORT
     s_ws_server = server;
     httpd_register_uri_handler(server, &uri_ws_uart);
+    esp_err_t dap_err = web_dap_register(server);
+    if (dap_err != ESP_OK)
+        ESP_LOGW(TAG, "Web DAP registration failed: %s", esp_err_to_name(dap_err));
 #endif
 
     ESP_LOGI(TAG, "Web server started on port 80");

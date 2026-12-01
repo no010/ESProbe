@@ -139,6 +139,25 @@ int has_pending_in(void)
     return pending_in_count > 0;
 }
 
+void dap_handle_init(void)
+{
+    if (dap_cmd_mux == NULL)
+        dap_cmd_mux = xSemaphoreCreateMutex();
+}
+
+int dap_execute_locked(const uint8_t *request, uint8_t *response, uint32_t timeout_ms)
+{
+    if (request == NULL || response == NULL || dap_cmd_mux == NULL)
+        return -1;
+
+    if (xSemaphoreTake(dap_cmd_mux, pdMS_TO_TICKS(timeout_ms)) != pdTRUE)
+        return -1;
+
+    uint32_t res = DAP_ExecuteCommand(request, response);
+    xSemaphoreGive(dap_cmd_mux);
+    return (int)(res & 0xFFFF);
+}
+
 void malloc_dap_ringbuf() {
     if (data_response_mux && xSemaphoreTake(data_response_mux, portMAX_DELAY) == pdTRUE)
     {
@@ -292,7 +311,8 @@ void DAP_Thread(void *argument)
     dap_dataIN_handle = xRingbufferCreate(DAP_HANDLE_SIZE * DAP_BUFFER_NUM, RINGBUF_TYPE_BYTEBUF);
     dap_dataOUT_handle = xRingbufferCreate(DAP_HANDLE_SIZE * DAP_BUFFER_NUM, RINGBUF_TYPE_BYTEBUF);
     data_response_mux = xSemaphoreCreateMutex();
-    dap_cmd_mux = xSemaphoreCreateMutex();
+    if (dap_cmd_mux == NULL)
+        dap_cmd_mux = xSemaphoreCreateMutex();
     size_t packetSize;
     int resLength;
     DapPacket_t *item;

@@ -11,6 +11,10 @@
 
 $ErrorActionPreference = 'Stop'
 
+# Git Bash exports MSYSTEM. IDF 5.5's idf.py then prints a warning and skips
+# main() entirely, exiting 0 without building - a silent false pass.
+Remove-Item Env:MSYSTEM -ErrorAction SilentlyContinue
+
 $fwDir = Split-Path -Parent $PSScriptRoot   # fw/
 $binName = 'esprobe_dap.bin'
 

@@ -7,7 +7,7 @@
 | `components/DAP/source/DAP.c` | CMSIS-DAP command parser and state machine   |
 | `components/DAP/source/SW_DP.c` | SWD transfer protocol (bit-bang + SPI fast)  |
 | `components/DAP/source/JTAG_DP.c` | JTAG scan chain handling                   |
-| `components/DAP/source/DAP_vendor.c` | Vendor command hooks (elaphureLink stubbed) |
+| `components/DAP/source/DAP_vendor.c` | Vendor command hooks (`ID_DAP_Vendor8` still stubbed; elaphureLink lives in `components/elaphureLink`) |
 | `components/DAP/source/spi_op.c` | SPI-accelerated SWD transfer routines       |
 | `components/DAP/source/spi_switch.c` | SPI init/deinit and pin mux switching   |
 | `components/DAP/source/swd_host.c` | High-level SWD host (reset, connect)      |
@@ -30,7 +30,7 @@ These are used by `SW_DP.c` for software bit-banging and by `DAP_config.h` for J
 
 ### When SPI Mode is Used
 
-`DAP_SPI_Init()` is called when `DAP_SWJ_Clock` sets a frequency that benefits from hardware SPI (typically > 1 MHz). The firmware switches SWCLK/SWDIO pins from GPIO to SPI2 peripheral.
+`DAP_SPI_Init()` is called when `DAP_SWJ_Clock` sets a clock ≥ 10 MHz (`DAP.c`). The firmware switches SWCLK/SWDIO pins from GPIO to the SPI2 peripheral; lower clocks use GPIO bit-bang.
 
 ### SPI Configuration (ESP32-C3)
 
@@ -87,7 +87,7 @@ JTAG is **disabled** (`DAP_JTAG 0`). The project only supports SWD. JTAG-related
 
 **RTT (Real-Time Transfer) does not require SWO or extra pins.** It works over standard SWD memory read/write:
 1. Target runs RTT code (Segger RTT or open-source alternative)
-2. PC connects via USBIP to ESProbe
+2. PC connects via a supported transport (OpenOCD setups typically use USBIP)
 3. Use **OpenOCD** with its `rtt` command to poll target memory and forward RTT data
 
 No firmware changes are needed for basic RTT support.

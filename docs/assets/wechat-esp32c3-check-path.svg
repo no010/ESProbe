@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1660" viewBox="0 0 900 1660">
+  <rect width="900" height="1660" rx="30" fill="#f2f6fa"/>
+  <g font-family="Microsoft YaHei, sans-serif">
+    <text x="60" y="100" font-size="58" font-weight="bold" fill="#172b46">串口空白，先查哪里？</text>
+    <text x="60" y="164" font-size="39" fill="#536b83">一次确认一个问题</text>
+    <rect x="52" y="220" width="796" height="250" rx="24" fill="#ffffff"/>
+    <text x="90" y="291" fill="#166a98" font-size="46" font-weight="bold">01  确认连接</text>
+    <text x="90" y="357" fill="#172b46" font-size="42">目标板、数据线和端口</text>
+    <text x="90" y="412" fill="#172b46" font-size="42">与 console 输出通道相符</text>
+    <rect x="52" y="510" width="796" height="250" rx="24" fill="#ffffff"/>
+    <text x="90" y="581" fill="#166a98" font-size="46" font-weight="bold">02  检查写入</text>
+    <text x="90" y="647" fill="#172b46" font-size="42">记录固件版本和校验结果</text>
+    <text x="90" y="702" fill="#172b46" font-size="42">校验通过不等于已经启动</text>
+    <rect x="52" y="800" width="796" height="275" rx="24" fill="#ffffff"/>
+    <text x="90" y="871" fill="#166a98" font-size="46" font-weight="bold">03  查看启动</text>
+    <text x="90" y="937" fill="#172b46" font-size="42">确认允许中断后，再复位观察</text>
+    <text x="90" y="992" fill="#172b46" font-size="42">若捕获到启动信息，检查模式</text>
+    <text x="90" y="1047" fill="#172b46" font-size="42">是否为 DOWNLOAD</text>
+    <rect x="52" y="1115" width="796" height="250" rx="24" fill="#ffffff"/>
+    <text x="90" y="1186" fill="#166a98" font-size="46" font-weight="bold">04  交叉验证</text>
+    <text x="90" y="1252" fill="#172b46" font-size="42">确认热点、LED 或服务</text>
+    <text x="90" y="1307" fill="#172b46" font-size="42">来自目标板，再判断执行阶段</text>
+    <path d="M450 472v36 M450 762v36 M450 1077v36" stroke="#6ba9c1" stroke-width="6" stroke-linecap="round" stroke-dasharray="7 9"/>
+    <rect x="52" y="1410" width="796" height="176" rx="24" fill="#dbeef3"/>
+    <text x="90" y="1477" font-size="42" font-weight="bold" fill="#205568">记录每次修改和现象</text>
+    <text x="90" y="1535" font-size="42" fill="#205568">尽量一次只改变一个变量</text>
+  </g>
+</svg>

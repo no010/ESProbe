@@ -7,3 +7,13 @@ hello_world
 videos/
 .qoder/
 .agents/skills/*.skill
+__pycache__/
+*.pyc
+docs/wechat-impedance-smith/50ohm-smith-wechat.zip
+
+# Internal WeChat publishing notes and draft state
+docs/wechat-esp32c3-publishing-notes.md
+docs/wechat-impedance-smith/publish-notes.md
+docs/wechat-impedance-smith/draft-*.json
+docs/wechat-impedance-smith/draft-returned.html
+docs/wechat-impedance-smith/scripts/push_draft.py

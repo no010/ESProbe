@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="510" viewBox="0 0 1200 510">
+  <rect width="1200" height="510" fill="#101d32"/>
+  <g font-family="Microsoft YaHei, sans-serif">
+    <text x="72" y="96" fill="#8ec9f7" font-size="32" font-weight="bold">FUNIO  /  嵌入式排查手记</text>
+    <text x="72" y="208" fill="#ffffff" font-size="68" font-weight="bold">ESP32-C3 串口没日志</text>
+    <text x="72" y="306" fill="#ffffff" font-size="68" font-weight="bold">先别急着重烧</text>
+    <rect x="72" y="361" width="640" height="70" rx="12" fill="#234666"/>
+    <text x="102" y="409" fill="#d8edf8" font-size="34">从现象出发，逐层查证</text>
+    <rect x="888" y="152" width="202" height="202" rx="34" fill="#1e3552" stroke="#65c7b5" stroke-width="5"/>
+    <path d="M932 217l27 27-27 27 M978 275h61" fill="none" stroke="#65c7b5" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M919 133v-20 M955 133v-20 M991 133v-20 M1027 133v-20 M1063 133v-20 M919 373v20 M955 373v20 M991 373v20 M1027 373v20 M1063 373v20" stroke="#65c7b5" stroke-width="6" stroke-linecap="round"/>
+  </g>
+</svg>

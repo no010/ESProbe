@@ -15,6 +15,7 @@
 #include "main/usbip_server.h"
 #include "main/DAP_handle.h"
 #include "main/access_control.h"
+#include "main/dap_session.h"
 
 #include "components/elaphureLink/elaphureLink_protocol.h"
 
@@ -77,6 +78,7 @@ void tcp_server_task(void *pvParameters)
     int ip_protocol;
     int header;
     int ret, sz;
+    dap_session_owner_t owner = DAP_SESSION_NONE;
 
     int on = 1;
     while (1)
@@ -144,6 +146,7 @@ void tcp_server_task(void *pvParameters)
             setsockopt(kSock, SOL_SOCKET, SO_KEEPALIVE, (void *)&on, sizeof(on));
             setsockopt(kSock, IPPROTO_TCP, TCP_NODELAY, (void *)&on, sizeof(on));
             os_printf("Socket accepted\r\n");
+            owner = DAP_SESSION_NONE;
 
             // Optional PIN gate: reject clients not unlocked via web portal.
             if (!access_control_is_allowed(client_ip4_of_sock(kSock)))
@@ -172,14 +175,36 @@ void tcp_server_task(void *pvParameters)
                       tcp_rx_buffer[0], tcp_rx_buffer[1], tcp_rx_buffer[2], tcp_rx_buffer[3]);
 
             if (header == EL_LINK_IDENTIFIER) {
+#if CONFIG_USE_ELAPHURELINK
+                if (!dap_session_acquire(DAP_SESSION_ELAPHURELINK)) {
+                    os_printf("DAP busy (%s), rejecting elaphureLink\r\n",
+                              dap_session_owner_name());
+                    goto cleanup;
+                }
+                owner = DAP_SESSION_ELAPHURELINK;
                 el_dap_work(tcp_rx_buffer, sizeof(tcp_rx_buffer));
+#else
+                os_printf("elaphureLink disabled in this build\r\n");
+                goto cleanup;
+#endif
             } else if ((header & 0xFFFF) == 0x8003 ||
                        (header & 0xFFFF) == 0x8005) { // usbip OP_REQ_DEVLIST/OP_REQ_IMPORT
+#if CONFIG_USE_USBIP_SERVER
+                if (!dap_session_acquire(DAP_SESSION_USBIP)) {
+                    os_printf("DAP busy (%s), rejecting USBIP\r\n",
+                              dap_session_owner_name());
+                    goto cleanup;
+                }
+                owner = DAP_SESSION_USBIP;
                 if ((header & 0xFFFF) == 0x8005)
                     usbip_state = WAIT_DEVLIST;
                 else
                     usbip_state = WAIT_IMPORT;
                 usbip_worker(tcp_rx_buffer, sizeof(tcp_rx_buffer), &usbip_state);
+#else
+                os_printf("USBIP disabled in this build\r\n");
+                goto cleanup;
+#endif
             } else {
                 os_printf("Unknown protocol\n");
             }
@@ -190,13 +215,21 @@ cleanup:
                 os_printf("Shutting down socket and restarting...\r\n");
                 //shutdown(kSock, 0);
                 close(kSock);
+                kSock = -1;
 
-                el_process_buffer_free();
+                // Only tear down the DAP path if this connection owned it.
+                // A rejected busy connection must not disturb the active session.
+                if (owner != DAP_SESSION_NONE) {
+                    if (owner == DAP_SESSION_ELAPHURELINK)
+                        el_process_buffer_free();
+                    dap_session_release(owner);
+                    owner = DAP_SESSION_NONE;
 
-                // Restart DAP Handle
-                kRestartDAPHandle = RESET_HANDLE;
-                if (kDAPTaskHandle)
-                    xTaskNotifyGive(kDAPTaskHandle);
+                    // Restart DAP Handle
+                    kRestartDAPHandle = RESET_HANDLE;
+                    if (kDAPTaskHandle)
+                        xTaskNotifyGive(kDAPTaskHandle);
+                }
 
                 //shutdown(listen_sock, 0);
                 //close(listen_sock);

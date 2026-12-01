@@ -9,8 +9,9 @@
  *  - When a PIN is set, TCP debug/UART-bridge connections are only accepted
  *    from client IPs that have been unlocked via the web portal
  *    (POST /unlock with the correct PIN). Unlocks last until reboot.
- *  - The web portal itself (port 80) is never gated, so the device can
- *    always be unlocked or reconfigured.
+ *  - The web portal's read-only pages stay open; write endpoints (/save,
+ *    /ota, /pin) require the PIN in the X-ESProbe-PIN header when a PIN is
+ *    configured.
  *
  * Note: the PIN travels over plain HTTP on the local network. This is a
  * tamper deterrent for trusted LANs, not cryptographic security.
@@ -29,6 +30,12 @@ void access_control_init(void);
 
 /** @return true if a PIN is configured (gating active). */
 bool access_control_has_pin(void);
+
+/**
+ * @brief Check a candidate PIN against the stored PIN.
+ * @return true only when a PIN is configured and @p pin matches it.
+ */
+bool access_control_verify_pin(const char *pin);
 
 /**
  * @brief Check whether a client IPv4 address may use the debug/UART ports.

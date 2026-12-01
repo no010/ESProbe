@@ -15,6 +15,11 @@
 #include "main/button_handle.h"
 #include "main/web_server.h"
 #include "main/access_control.h"
+#include "main/ota_rollback.h"
+#include "main/dap_session.h"
+#include "main/DAP_handle.h"
+#include "main/tcp_dap_server.h"
+#include "main/pyocd_server.h"
 #include "main/dap_configuration.h"
 #include "components/USBIP/usb_descriptor.h"
 
@@ -46,6 +51,29 @@ static const char *MDNS_TAG = "server_common";
 #define DAP_TASK_AFFINITY 0
 #endif
 
+#define STR2(x) #x
+#define STR(x) STR2(x)
+
+#if CONFIG_USE_TCP_DAP_SERVER
+#define DAP_MDNS_PORT CONFIG_TCP_DAP_PORT
+#define DAP_MDNS_PROTO "cmsis-dap-tcp"
+#elif CONFIG_USE_ELAPHURELINK || CONFIG_USE_USBIP_SERVER
+#define DAP_MDNS_PORT PORT
+#if CONFIG_USE_USBIP_SERVER && CONFIG_USE_ELAPHURELINK
+#define DAP_MDNS_PROTO "usbip+elaphurelink"
+#elif CONFIG_USE_USBIP_SERVER
+#define DAP_MDNS_PROTO "usbip"
+#else
+#define DAP_MDNS_PROTO "elaphurelink"
+#endif
+#elif CONFIG_USE_PYOCD_SERVER
+#define DAP_MDNS_PORT CONFIG_PYOCD_JSON_PORT
+#define DAP_MDNS_PROTO "pyocd-json"
+#else
+#define DAP_MDNS_PORT PORT
+#define DAP_MDNS_PROTO "none"
+#endif
+
 void mdns_setup() {
     int ret;
     ret = mdns_init();
@@ -68,19 +96,34 @@ void mdns_setup() {
     }
     ESP_LOGI(MDNS_TAG, "mDNS instance name set to: [%s]", MDNS_INSTANCE);
 
-    // Advertise the CMSIS-DAP / USBIP service (_dap._tcp on port 3240) with
-    // TXT metadata so discovery tools can display device details.
+    // Advertise the primary DAP transport. Native TCP (4441) is preferred;
+    // the legacy USBIP port (3240) is only advertised when compiled in.
+#if CONFIG_USE_TCP_DAP_SERVER || CONFIG_USE_USBIP_SERVER || \
+    CONFIG_USE_ELAPHURELINK || CONFIG_USE_PYOCD_SERVER
     mdns_txt_item_t dap_txt[] = {
         {"fw", ESPROBE_FW_VERSION},
         {"device", "ESProbe"},
-        {"proto", "usbip+elaphurelink"},
+        {"proto", DAP_MDNS_PROTO},
         {"uart_port", "1234"},
+#if CONFIG_USE_TCP_DAP_SERVER
+        {"tcp_dap_port", STR(CONFIG_TCP_DAP_PORT)},
+#endif
+#if CONFIG_USE_USBIP_SERVER
+        {"usbip_port", STR(PORT)},
+#endif
+#if CONFIG_USE_ELAPHURELINK
+        {"elaphurelink_port", STR(PORT)},
+#endif
+#if CONFIG_USE_PYOCD_SERVER
+        {"pyocd_port", STR(CONFIG_PYOCD_JSON_PORT)},
+#endif
     };
-    ret = mdns_service_add("ESProbe DAP", "_dap", "_tcp", PORT,
+    ret = mdns_service_add("ESProbe DAP", "_dap", "_tcp", DAP_MDNS_PORT,
                            dap_txt, sizeof(dap_txt) / sizeof(dap_txt[0]));
     if (ret != ESP_OK) {
         ESP_LOGW(MDNS_TAG, "mDNS add _dap service failed:%d", ret);
     }
+#endif
 
     // Advertise the web config/OTA portal (_http._tcp on port 80).
     ret = mdns_service_add("ESProbe Web", "_http", "_tcp", 80, NULL, 0);
@@ -95,6 +138,12 @@ void app_main() {
     // Load optional debug-port PIN before any server starts listening.
     access_control_init();
 
+    // Confirm a pending OTA image after a short boot-stability window.
+    ota_rollback_init();
+
+    // USBIP, elaphureLink and the web console share one physical DAP.
+    dap_session_init();
+
     // LED status indicator starts in BOOTING state.
     led_status_init();
 
@@ -107,6 +156,7 @@ void app_main() {
 #endif
     wifi_init();
     DAP_Setup();
+    dap_handle_init();
     timer_init();
 
     // BOOT button: long-press = clear WiFi creds, short-press = target nRESET.
@@ -121,13 +171,25 @@ void app_main() {
     web_server_start();
 #endif
 
-    // BSD socket TCP server for USBIP
+#if CONFIG_USE_USBIP_SERVER || CONFIG_USE_ELAPHURELINK
+    // Port 3240 listener: USBIP and/or elaphureLink share the ring-buffer worker.
     xTaskCreatePinnedToCore(tcp_server_task, "tcp_server", 8192, NULL, 14, NULL,
                             DAP_TASK_AFFINITY);
-
-    // DAP handle task
     xTaskCreatePinnedToCore(DAP_Thread, "DAP_Task", 8192, NULL, 10, &kDAPTaskHandle,
                             DAP_TASK_AFFINITY);
+#endif
+
+#if CONFIG_USE_TCP_DAP_SERVER
+    // Native CMSIS-DAP over TCP for probe-rs/OpenOCD and the pyOCD adapter.
+    xTaskCreatePinnedToCore(tcp_dap_server_task, "tcp_dap", 8192, NULL, 10, NULL,
+                            DAP_TASK_AFFINITY);
+#endif
+
+#if CONFIG_USE_PYOCD_SERVER
+    // Zero-install pyOCD remote probe JSON server.
+    xTaskCreatePinnedToCore(pyocd_server_task, "pyocd", 8192, NULL, 10, NULL,
+                            DAP_TASK_AFFINITY);
+#endif
 
 #if defined CONFIG_IDF_TARGET_ESP8266
     #define UART_BRIDGE_TASK_STACK_SIZE 1024
